@@ -47,6 +47,10 @@ If a skipped entry is an older standalone copy, compare and back it up before ma
 
 In either client, invoke `/research-and-produce-artifact <question and intended reader>`. Install the whole skill directory, including `assets/`; the installers above link both clients to that same directory.
 
+## External clean-code resources
+
+[Clean Code .NET](https://github.com/thangchung/clean-code-dotnet) illustrates clean-code practices in C#. For agent skills, see [nrimen/clean-code-skills](https://github.com/nrimen/clean-code-skills): `/principles-first` guides code changes and `/principles-audit` reviews existing code against the same five principles. These are external resources, not installed by the toolkit.
+
 ## Adding a skill
 
 Use `enhanced-skill-creator`, or by hand:
