@@ -19,7 +19,8 @@ A role whose report can't be parsed gets "error" instead and no files.
 Event rules, in order:
 1. Verdict "Not ready" -> REQUEST_CHANGES. Verdict Ready or Ready after
    minor fixes, confidence above 85%, and no blocker or major finding in any
-   report (either origin) -> APPROVE. Anything else, including the verdict
+   report (either origin), and all four roles have complete, readable
+   reports -> APPROVE. Anything else, including the verdict
    "Incomplete", -> COMMENT.
 2. All reviews come from one account, and GitHub counts only that account's
    latest approve/request-changes. So when any role requests changes, the
@@ -38,13 +39,15 @@ but have no inline entry.
 
 --redact ROLE (repeatable) is for exploit details on a public repo: first
 replace <role>.md with the redacted text (keep the verdict line and the
-findings table's ID and severity columns). plan then drops the role's inline
+findings table's ID and severity columns). plan remembers the role in
+reports/redacted.json for later runs, then drops the role's inline
 comments and evidence, and the review says details are shared privately.
 
 submit posts DIR/reports/<role>.review.json, prints the review's URL, and
 records it in <role>.submitted.json; it refuses to post a role twice. If
 GitHub rejects the inline comments (422), it retries once with them moved
-into the body. It refuses when evidence exists but no --evidence-url is given,
+into the body. If the PR head has moved past the reviewed commit, an APPROVE
+is sent as COMMENT ("approvalWithheld"). It refuses when evidence exists but no --evidence-url is given,
 when the body links a local file, or when the body is over GitHub's limit.
 """
 import argparse
@@ -143,10 +146,10 @@ def findings(text, role):
             cells = [clean(c) for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
             if cells[0].upper() == "ID":
                 continue
-            if not re.fullmatch(r"[FBPS]\d+", cells[0]) or len(cells) < 5 or cells[1].lower() not in SEVERITIES:
+            if not re.fullmatch(r"[FBPS]\d+", cells[0]) or len(cells) < 2 or cells[1].lower() not in SEVERITIES:
                 raise Fail(f"{role}.md: can't read findings row {line.strip()[:80]!r}; "
                            "ID must be like B1 and severity blocker, major or minor.")
-            rows.append((cells[0], cells[1].lower(), cells[4]))
+            rows.append((cells[0], cells[1].lower(), cells[4] if len(cells) > 4 else ""))
         if not rows and "No findings." not in text[start:end]:
             raise Fail(f"{role}.md: Findings section has no readable rows and doesn't say 'No findings.'")
     return rows
@@ -154,6 +157,8 @@ def findings(text, role):
 
 def local_links(text):
     """Link targets gh would treat as local files (as attachments.mjs does)."""
+    text = re.sub(r"^\s*(```|~~~).*?^\s*\1[^\n]*$", "", text, flags=re.M | re.S)
+    text = re.sub(r"(`+)(?:(?!\1).)+?\1", "", text, flags=re.S)
     return [t for t in LINK_RE.findall(text)
             if not re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) and not t.startswith("#")]
 
@@ -175,6 +180,8 @@ def read_inline(path, role):
 
 
 def plan_role(role, reports, commentable, redact):
+    for suffix in ("review.json", "review.md", "evidence.md"):
+        (reports / f"{role}.{suffix}").unlink(missing_ok=True)
     text = (reports / f"{role}.md").read_text()
     verdict = VERDICT_RE.search(text)
     if not verdict:
@@ -183,7 +190,6 @@ def plan_role(role, reports, commentable, redact):
     word, confidence = verdict.group(1), int(verdict.group(3))
 
     evidence_file = reports / f"{role}.evidence.md"
-    evidence_file.unlink(missing_ok=True)
     evidence = next((s for s in sections(text) if s[2] == "Evidence"), None)
     has_evidence = False
     if evidence:
@@ -226,6 +232,9 @@ def plan(out, redact):
                      if r["user"]["login"].lower() == viewer.lower()
                      and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")), None)
     commentable = diff_lines(state)
+    record = reports / "redacted.json"
+    redact = set(redact) | set(json.loads(record.read_text()) if record.exists() else [])
+    record.write_text(json.dumps(sorted(redact)))
 
     roles = {}
     for role in ROLES:
@@ -239,6 +248,7 @@ def plan(out, redact):
 
     ok = {r: v for r, v in roles.items() if "error" not in v}
     any_serious = any(v["serious"] for v in ok.values())
+    complete = len(ok) == len(ROLES) and all(v["verdict"] != "Incomplete" for v in ok.values())
     for v in ok.values():
         if v["verdict"] == "Not ready":
             v["event"], v["reason"] = "REQUEST_CHANGES", "verdict is Not ready"
@@ -246,6 +256,8 @@ def plan(out, redact):
             v["event"], v["reason"] = "COMMENT", "incomplete pass"
         elif any_serious:
             v["event"], v["reason"] = "COMMENT", "a blocker or major finding exists in this run"
+        elif not complete:
+            v["event"], v["reason"] = "COMMENT", "not every role has a complete, readable report"
         elif v["confidence"] <= APPROVE_ABOVE:
             v["event"], v["reason"] = "COMMENT", f"confidence {v['confidence']}% is not above {APPROVE_ABOVE}%"
         else:
@@ -286,6 +298,14 @@ def submit(out, role, evidence_url):
         raise Fail(f"{role}.review.md links local files outside Evidence: {local_links(body)}. "
                    "Move them under ### Evidence and re-run plan.")
     payload["body"] = body
+    redacted = reports / "redacted.json"
+    if role in (json.loads(redacted.read_text()) if redacted.exists() else []) and payload["comments"]:
+        raise Fail(f"{role} is redacted but its payload has inline comments: re-run plan.")
+    live = run(["gh", "api", "--hostname", state["host"],
+                f"repos/{state['repo']}/pulls/{state['number']}", "--jq", ".head.sha"]).stdout.strip()
+    planned = payload["event"]
+    if live != state["head"] and planned == "APPROVE":
+        payload["event"] = "COMMENT"
     if len(body) > MAX_BODY:
         raise Fail(f"{role} body is {len(body)} characters; GitHub's limit is {MAX_BODY}.")
     endpoint = f"repos/{state['repo']}/pulls/{state['number']}/reviews"
@@ -301,7 +321,8 @@ def submit(out, role, evidence_url):
         raise Fail(f"GitHub refused the review: {(result.stderr or result.stdout).strip()}")
     review = json.loads(result.stdout)
     summary = {"role": role, "event": review.get("state"), "url": review.get("html_url"),
-               "inline": len(payload["comments"]), "inlineMovedToBody": moved}
+               "inline": len(payload["comments"]), "inlineMovedToBody": moved,
+               "approvalWithheld": planned != payload["event"]}
     record.write_text(json.dumps(summary, indent=1))
     return summary
 
