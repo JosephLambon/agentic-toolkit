@@ -12,12 +12,12 @@ clone of the PR's base repo. Creates detached worktrees DIR/wt-feature,
 wt-bugs, wt-performance and wt-security at the PR head, DIR/wt-base at the
 merge base (so the performance baseline excludes the base branch's newer
 commits), DIR/reports/<role>/ for each reviewer's proof files, and
-DIR/state.json. Prints one JSON object; act on its "warnings". "evidence" is
+DIR/state.json (read by review.py). Prints one JSON object; act on its "warnings". "evidence" is
 the evidenced-pull-request skill folder, whose scripts reviewers use for
 screenshots and the orchestrator uses to post, or null when that skill or
 Node is missing. Each DIR is single-use: a re-run needs a new one.
 
---scan lists lines in DIR/reports/*.md and DIR/reports/*/*.log that hold
+--scan lists lines in DIR/reports/*.md, *.json and */*.log that hold
 your home folder, username, DIR's path or token-like strings, and exits 1 if
 there are any. It can't see inside images.
 
@@ -171,7 +171,10 @@ def prepare(pr, out, repo=None):
                         f"`gh pr view {info['url']} --json mergeable`")
 
     out.mkdir(parents=True, exist_ok=True)
-    (out / "state.json").write_text(json.dumps({"repoPath": toplevel}))
+    (out / "state.json").write_text(json.dumps({
+        "repoPath": toplevel, "url": info["url"], "host": host, "repo": f"{owner}/{name}",
+        "number": info["number"], "author": info["author"]["login"],
+        "head": head, "mergeBase": merge_base}))
     for role, path in trees.items():
         run(["git", "worktree", "add", "--quiet", "--detach", str(path),
              merge_base if role == "base" else head])
@@ -197,7 +200,7 @@ def scan(out):
         literals["username"] = rf"\b{re.escape(user)}\b"
     patterns = {**literals, **TOKENS}
     hits = []
-    for path in sorted([*reports.glob("*.md"), *reports.glob("*/*.log")]):
+    for path in sorted([*reports.glob("*.md"), *reports.glob("*.json"), *reports.glob("*/*.log")]):
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             kinds = [kind for kind, pattern in patterns.items() if re.search(pattern, line)]
             if kinds:
