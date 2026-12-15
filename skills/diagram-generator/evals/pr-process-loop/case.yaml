@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: pr-process-loop
+expected_outcome: |
+  An animated SVG flow diagram in the house style, including the request-changes loop back to the dev.
