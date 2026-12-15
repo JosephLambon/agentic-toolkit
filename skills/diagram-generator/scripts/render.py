@@ -16,7 +16,7 @@ Spec:
 }
 Edges default to a chain in node order. Icons: see ICONS. Tones: see TONES.
 """
-import json, math, os, shutil, subprocess, sys
+import json, math, os, re, shutil, subprocess, sys, unicodedata
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -68,7 +68,9 @@ SPEED = 50                 # flow dot speed, px/s (user prefers slow, calm motio
 def text_w(s, size, bold=False):
     w = 0.0
     for ch in s:
-        if ch in "il.,:;'|!ftjrI ":
+        if wide(ch):
+            w += 1.0
+        elif ch in "il.,:;'|!ftjrI ":
             w += 0.32
         elif ch.isupper() or ch in "mwMW@%":
             w += 0.7
@@ -77,13 +79,20 @@ def text_w(s, size, bold=False):
     return w * size * (1.06 if bold else 1)
 
 
+def wide(ch):
+    return unicodedata.east_asian_width(ch) in "WF" or ord(ch) > 0x1F000  # CJK, emoji
+
+
 def wrap(s, size, max_w, bold=False):
+    # CJK has no spaces, so each wide character is its own breakable token
+    tokens = re.findall(r"\S", s) if any(wide(c) for c in s) else s.split()
     lines, cur = [], ""
-    for word in s.split():
-        trial = (cur + " " + word).strip()
+    for tok in tokens:
+        join = "" if cur and (wide(tok[0]) or wide(cur[-1])) else " "
+        trial = (cur + join + tok).strip()
         if cur and text_w(trial, size, bold) > max_w:
             lines.append(cur)
-            cur = word
+            cur = tok
         else:
             cur = trial
     return lines + ([cur] if cur else [])
@@ -179,6 +188,8 @@ def layout(spec, nodes, edges):
         e["bend"] = -(100 + 36 * k)
     has_back = bool(side)
     extra = 60 + 36 * max(0, len(side) - 1)
+    if down:  # room for a label pill centred on the outermost loop
+        extra += max([text_w(e["label"], 15) / 2 + 16 for e in side if e.get("label")] or [0])
     if down:
         col = max(2 * R + 22 + n["tw"] for n in nodes) + 72
         x0 = PAD + R + (extra if has_back else 0)
@@ -215,14 +226,16 @@ def bezier_len(p):
     return sum(math.dist(pts[i], pts[i + 1]) for i in range(20)), pts[10]
 
 
-def edge_curve(a, b, down, bend=None):
+def edge_curve(a, b, down, bend=None, outer=0):
+    """outer: smallest cx (down) or cy (right) of any node, so loops pass outside every column/row."""
     g = R + GAP_EDGE
     if bend is not None:  # loop around the free side
+        c = outer - g + bend
         if down:
             s, t = (a["cx"] - g, a["cy"]), (b["cx"] - g, b["cy"])
-            return [s, (s[0] + bend, s[1]), (t[0] + bend, t[1]), t]
+            return [s, (c, s[1]), (c, t[1]), t]
         s, t = (a["cx"], a["cy"] - g), (b["cx"], b["cy"] - g)
-        return [s, (s[0], s[1] + bend), (t[0], t[1] + bend), t]
+        return [s, (s[0], c), (t[0], c), t]
     if down:
         s, t = (a["cx"], a["cy"] + g), (b["cx"], b["cy"] - g)
         m = (s[1] + t[1]) / 2
@@ -262,10 +275,12 @@ def render(spec, nodes, edges):
             o.append(f'<text class="t" x="{PAD + 32}" y="{PAD + 28 + 34 + i * TITLE_LH}">{escape(l)}</text>')
     o.append(f'<g transform="translate(0 {top})">')
     byid = {n["id"]: n for n in nodes}
+    outer = min(n["cx"] if down else n["cy"] for n in nodes)
+    labels = []  # drawn after nodes so circles never cover them
     for i, e in enumerate(edges):
         a, b = byid[e["from"]], byid[e["to"]]
         clear_path = e.get("bend") and not e.get("back") and (a["cx"] if down else a["cy"]) != (b["cx"] if down else b["cy"])
-        p = edge_curve(a, b, down, None if clear_path else e.get("bend"))
+        p = edge_curve(a, b, down, None if clear_path else e.get("bend"), outer)
         d = f'M{p[0][0]:.1f} {p[0][1]:.1f}C{p[1][0]:.1f} {p[1][1]:.1f} {p[2][0]:.1f} {p[2][1]:.1f} {p[3][0]:.1f} {p[3][1]:.1f}'
         dash = ' stroke-dasharray="6 7"' if e.get("dashed") else ""
         o.append(f'<path id="e{i}" class="e" d="{d}" marker-end="url(#arr)"{dash}/>')
@@ -283,8 +298,11 @@ def render(spec, nodes, edges):
             o.append('</g>')
         if e.get("label"):
             lw = text_w(e["label"], 15) + 16
-            lx, ly = (mid[0] + 14, mid[1]) if down else (mid[0] - lw / 2, mid[1] - 22)
-            o.append(f'<rect x="{lx:.0f}" y="{ly - 12:.0f}" width="{lw:.0f}" height="24" rx="12" fill="{BG}"/>'
+            if e.get("bend") and not clear_path:  # sits on the loop's outer apex
+                lx, ly = mid[0] - lw / 2, mid[1]
+            else:
+                lx, ly = (mid[0] + 14, mid[1]) if down else (mid[0] - lw / 2, mid[1] - 22)
+            labels.append(f'<rect x="{lx:.0f}" y="{ly - 12:.0f}" width="{lw:.0f}" height="24" rx="12" fill="{BG}"/>'
                      f'<text class="el" x="{lx + 8:.0f}" y="{ly + 5:.0f}">{escape(e["label"])}</text>')
     for n in nodes:
         fill, ink = TONES[n["tone"]]
@@ -305,6 +323,7 @@ def render(spec, nodes, edges):
         o.append(f'<text class="l" x="{tx:.1f}" y="{ty:.1f}"{anchor}>{escape(n["label"])}</text>')
         for j, s in enumerate(n["subs"]):
             o.append(f'<text class="s" x="{tx:.1f}" y="{ty + 30 + j * SUB_LH:.1f}"{anchor}>{escape(s)}</text>')
+    o += labels
     o.append('</g></svg>')
     return "\n".join(o), W, H
 
@@ -312,12 +331,15 @@ def render(spec, nodes, edges):
 BROWSERS = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
             "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "chrome")
+            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+            os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+            "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "msedge", "chrome")
 
 
 def to_png(svg_path):
     """Screenshot an SVG at its viewBox size with headless Chrome/Chromium/Edge."""
-    import re
     m = re.search(r'viewBox="[\d.-]+ [\d.-]+ ([\d.]+) ([\d.]+)"', Path(svg_path).read_text(encoding="utf-8"))
     W, H = (math.ceil(float(v)) for v in m.groups()) if m else (1200, 800)
     browser = next((b for b in BROWSERS if shutil.which(b) or os.path.exists(b)), None)
@@ -325,10 +347,12 @@ def to_png(svg_path):
         print("no Chrome/Chromium/Edge found; skipped PNG")
         return
     png = os.path.splitext(svg_path)[0] + ".png"
-    subprocess.run([browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size={W},{H}",
-                    f"--screenshot={os.path.abspath(png)}", "file://" + os.path.abspath(svg_path)],
-                   capture_output=True, timeout=60)
-    print(png if os.path.exists(png) else "PNG render failed")
+    if os.path.exists(png):
+        os.remove(png)  # never report a stale preview as fresh
+    run = subprocess.run([browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size={W},{H}",
+                          f"--screenshot={os.path.abspath(png)}", Path(svg_path).resolve().as_uri()],
+                         capture_output=True, timeout=60)
+    print(png if run.returncode == 0 and os.path.exists(png) else "PNG render failed")
 
 
 if __name__ == "__main__":

@@ -4,8 +4,10 @@ import importlib.util
 import io
 import json
 import re
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -67,6 +69,54 @@ class RenderTest(unittest.TestCase):
                                                "two lines of text in this narrow layout"}]})
         self.assertIn("icon 'nope' unknown", err)
         self.assertIn("wraps to", err)
+
+    def pr_loop(self, direction):
+        return {"direction": direction, "nodes": self.nodes("Dev", "CI", "Review", "Merge"),
+                "edges": [["dev", "ci"], ["ci", "review"], ["review", "merge"],
+                          {"from": "review", "to": "dev", "label": "changes requested"}]}
+
+    def label_box(self, svg):
+        x, y, w = (float(v) for v in re.search(r'<rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="24"', svg).groups())
+        return x, y, w
+
+    def test_loop_label_stays_on_canvas_and_clear_of_nodes(self):
+        for direction in ("down", "right"):
+            with self.subTest(direction=direction):
+                svg, _ = self.build(self.pr_loop(direction))
+                x, y, w = self.label_box(svg)
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                circles = [(float(cx), float(cy)) for cx, cy in re.findall(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="30"', svg)]
+                for cx, cy in circles:  # pill must not overlap any node circle
+                    self.assertFalse(x - 30 < cx < x + w + 30 and y - 30 < cy < y + 24 + 30, (cx, cy, x, y, w))
+                self.assertGreater(svg.index("changes requested"), svg.rindex('r="30"'))  # drawn above nodes
+
+    def test_loops_pass_outside_every_column(self):
+        svg, _ = self.build({"nodes": self.nodes("A", "Left", "Right"),
+                             "edges": [["a", "left"], ["a", "right"], ["right", "a"]]})
+        back = re.search(r'<path id="e2" class="e" d="M[\d.]+ [\d.]+C([\d.]+)', svg)
+        leftmost = min(float(cx) for cx in re.findall(r'<circle cx="([\d.]+)"[^>]*r="30"', svg))
+        self.assertLess(float(back.group(1)), leftmost - 30)
+
+    def test_cjk_text_is_measured_wide_and_wraps(self):
+        self.assertGreater(render.text_w("通过网页", 19), render.text_w("abcd", 19) * 1.5)
+        self.assertGreater(len(render.wrap("通过网页门户提交理赔申请材料" * 2, 19, 330)), 1)
+
+    def test_png_preview_never_reports_a_stale_file(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        svg = Path(tmp.name) / "v#2.svg"
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>', encoding="utf-8")
+        stale = svg.with_suffix(".png")
+        stale.write_bytes(b"old")
+        out = io.StringIO()
+        with mock.patch.object(render, "BROWSERS", (sys.executable,)), \
+                mock.patch.object(render.subprocess, "run") as run, contextlib.redirect_stdout(out):
+            run.return_value.returncode = 1  # browser fails and writes nothing
+            render.to_png(str(svg))
+        self.assertFalse(stale.exists())
+        self.assertIn("PNG render failed", out.getvalue())
+        self.assertTrue(run.call_args[0][0][-1].endswith("v%232.svg"))  # URL-encoded file URI
 
     def test_invalid_specs_exit_with_a_message(self):
         for spec, msg in [({"nodes": []}, "at least one node"),
