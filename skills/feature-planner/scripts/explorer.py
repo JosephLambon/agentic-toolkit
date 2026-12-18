@@ -5,6 +5,8 @@ from xml.etree import ElementTree as ET
 
 
 COLORS = {"A": "#81c995", "M": "#e2c08d", "D": "#f48771", "=": "#ababab"}
+INFRA_ROOTS = {"iac", "infra", "infrastructure", "pipelines", ".github",
+               "azure-pipelines.yml", "azure-pipelines.yaml", ".gitlab-ci.yml", "jenkinsfile"}
 
 
 def inventory(source):
@@ -14,7 +16,8 @@ def inventory(source):
             continue
         status, _, path = row.strip().partition(" ")
         parts = path.strip().replace("\\", "/").split("/")
-        if status not in COLORS or len(parts) < 2 or any(p in ("", ".", "..") for p in parts):
+        if (status not in COLORS or len(parts) < 2 or not path.isprintable()
+                or any(p in ("", ".", "..") for p in parts)):
             raise SystemExit(f"Line {number}: expected A, M, D or = followed by repo/path")
         folder = tree
         for part in parts[:-1]:
@@ -42,7 +45,7 @@ def panels(tree):
     app, infra = {}, {}
     for repo, contents in tree.items():
         for name, value in contents.items():
-            is_infra = name.lower() in {"iac", "infra", "infrastructure", "pipelines", ".github"}
+            is_infra = name.lower() in INFRA_ROOTS
             target = infra if is_infra or repo.lower().endswith("-iac") else app
             target.setdefault(repo, {})[name] = value
     for title, group in (("APPLICATION & TESTS", app), ("INFRASTRUCTURE & PIPELINES", infra)):

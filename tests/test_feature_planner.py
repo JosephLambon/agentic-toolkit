@@ -32,16 +32,18 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual([s for s in labels if s in ("A", "M", "D")], ["A", "D", "M"])
 
     def test_ambiguous_or_invalid_inventory_writes_nothing(self):
-        for rows in ("", "X api/a.cs", "A api/a.cs\nM api/a.cs", "A api/../a.cs"):
+        for rows in ("", "X api/a.cs", "A api/a.cs\nM api/a.cs", "A api/../a.cs", "A api/a\0.cs"):
             with self.subTest(rows=rows):
                 run = self.render(rows)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertFalse(self.output.exists())
 
     def test_infrastructure_has_its_own_panel_with_repo_context(self):
-        run = self.render("A api/src/Handler.cs\n= api/iac/main.bicep\nM ui/pipelines/check.yml")
+        run = self.render("A api/src/Handler.cs\n= api/iac/main.bicep\nM ui/pipelines/check.yml\n"
+                          "M api/azure-pipelines.yml")
         self.assertEqual(run.returncode, 0, run.stderr)
         labels = [node.text for node in ET.parse(self.output).findall(".//{*}text")]
         self.assertEqual(labels.count("api"), 2)
         self.assertLess(labels.index("Handler.cs"), labels.index("INFRASTRUCTURE & PIPELINES"))
+        self.assertLess(labels.index("INFRASTRUCTURE & PIPELINES"), labels.index("azure-pipelines.yml"))
         self.assertIn("main.bicep", labels)
