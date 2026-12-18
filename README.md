@@ -38,6 +38,7 @@ If a skipped entry is an older standalone copy, compare and back it up before ma
 
 | Skill | What it does |
 |---|---|
+| [`feature-planner`](skills/feature-planner/SKILL.md) | `/feature-planner <feature>` writes a local Markdown plan with a PR-style file tree, authentication and request flows, prerequisites and test-first steps. Requires `diagram-generator` and Python 3; use Chrome, Chromium or Edge for visual checks. |
 | [`feature-implementation`](skills/feature-implementation/SKILL.md) | How to build any feature: always asks first whether to use a feature flag, then test-first (unit, plus integration for APIs, plus end-to-end such as Playwright for UI apps), lean tests aiming for 100% line coverage, and a fully green suite before finishing, with any fixed pre-existing failures called out. |
 | [`evidenced-pull-request`](skills/evidenced-pull-request/SKILL.md) | Confirms the target, reviews the outgoing diff, verifies the pinned commit and opens a PR without merging. The description defaults to **250-400 words**, shorter for small changes: why, behavior-level changes, decisive runtime proof and honest confidence. Full checks, captures and regression comparisons stay private; only material risks justify more space. Scripts require Node.js; attachments need gh 2.103.0+ and screenshots use Playwright/Chrome. |
 | [`enhanced-skill-creator`](skills/enhanced-skill-creator/SKILL.md) | Creates or improves a skill with Anthropic's `skill-creator`, then runs an adversarial review in a fresh subagent against Anthropic's skill-building lessons, and fixes what it finds with token efficiency in mind. Its `scripts/measure.py` shows what each part of a skill costs in context. |
@@ -72,7 +73,7 @@ python3 -m unittest discover -s tests
 On native Windows, the inherited GitHub CLI fixture tests' extensionless fake `gh` scripts are not executable: they can fall through to the real authenticated CLI. Do not use that full-suite command there. Run the native installer, evidence-discovery, image and capture-planning regressions instead:
 
 ```powershell
-python -m unittest discover -s tests -k Installer -k EvidenceTools -k ImgDiffTest -k ShootTest -k MeasureTest
+python -m unittest discover -s tests -k Installer -k EvidenceTools -k ImgDiffTest -k ShootTest -k MeasureTest -k PlannerTest
 ```
 
 Installer tests use isolated temporary destinations, never your global skill folders. No model-based skill evaluations are run by these deterministic tests.
